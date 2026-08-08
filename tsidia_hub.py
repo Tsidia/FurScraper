@@ -20,7 +20,8 @@ import socket
 import shutil
 import threading
 import time
-from http.client import HTTPConnection
+from html import escape
+from http.client import HTTPConnection, HTTPException
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse
@@ -235,7 +236,7 @@ class Hub:
                 self.role, self.port, self.warning = "client", port, None
                 return None
             try:
-                return _HubServer(("0.0.0.0", port), _HubHandler, hub=self)
+                return _listen(port, self)
             except OSError:
                 continue
         self.role, self.port = "unavailable", None
@@ -255,6 +256,56 @@ class _HubServer(ThreadingHTTPServer):
     def __init__(self, addr, handler, hub):
         self.hub = hub
         super().__init__(addr, handler)
+
+
+class _HubServer6(_HubServer):
+    """The same server on one dual-stack socket.
+
+    Clearing IPV6_V6ONLY is what lets an IPv6 listener also accept IPv4
+    connections. Those then arrive carrying IPv4-mapped addresses, which is
+    what _peer_ip exists to undo.
+    """
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def _listen(port, hub):
+    """Bind the hub to `port`, on both IP families where that is possible.
+
+    <name>.local resolves to everything the machine advertises, and Windows
+    offers its link-local IPv6 addresses ahead of the LAN IPv4 one, so a
+    v4-only hub is unreachable at its own friendly name from any client that
+    prefers IPv6. That is the whole point of the name, so the hub listens on
+    both.
+
+    IPv4 is a fallback rather than an error: where IPv6 is disabled the
+    dual-stack socket cannot be created at all, and a hub reachable on one
+    family beats no hub.
+    """
+    try:
+        return _HubServer6(("::", port), _HubHandler, hub=hub)
+    except OSError:
+        return _HubServer(("0.0.0.0", port), _HubHandler, hub=hub)
+
+
+def _peer_ip(addr):
+    """The caller's address in the form the apps expect.
+
+    A dual-stack socket reports IPv4 callers in IPv4-mapped form
+    (::ffff:192.168.1.11). Apps match the forwarded address against their own
+    loopback and LAN addresses, which are plain IPv4, so the mapping has to
+    come off here or the host machine stops recognising itself and starts
+    demanding that its own browser pair.
+    """
+    ip = addr[0]
+    mapped = "::ffff:"
+    if ip.startswith(mapped) and "." in ip[len(mapped):]:
+        return ip[len(mapped):]
+    return ip
 
 
 class _HubHandler(BaseHTTPRequestHandler):
@@ -352,15 +403,32 @@ class _HubHandler(BaseHTTPRequestHandler):
         # The original Host goes through untouched: the app validates it
         # against its allowlist, exactly as if there were no proxy.
         headers["Connection"] = "close"
-        headers["X-Forwarded-For"] = self.client_address[0]
+        headers["X-Forwarded-For"] = _peer_ip(self.client_address)
         headers["X-Forwarded-Prefix"] = f"/{app['path']}"
         conn = HTTPConnection("127.0.0.1", app["port"], timeout=30)
         try:
             conn.request(self.command, target, body=body, headers=headers)
             resp = conn.getresponse()
-        except OSError:
+        except ConnectionRefusedError:
+            # Nothing is listening on the port at all, which is the only
+            # failure that actually means the app is not running.
             conn.close()
             self._send(502, _NOT_RUNNING_HTML.format(name=app["name"]).encode("utf-8"))
+            return
+        except (OSError, HTTPException) as e:
+            # It answered the connection and then failed: refused mid-request,
+            # timed out, or died without a response (which arrives here as
+            # RemoteDisconnected). Reporting these as "not running" sends the
+            # reader off to restart a process that is already up, so say what
+            # happened instead.
+            conn.close()
+            detail = escape(f"{type(e).__name__}: {e}" if str(e) else type(e).__name__)
+            self._send(
+                502,
+                _UPSTREAM_ERROR_HTML.format(
+                    name=escape(app["name"]), port=app["port"], detail=detail
+                ).encode("utf-8"),
+            )
             return
         try:
             has_length = resp.getheader("Content-Length") is not None
@@ -393,6 +461,22 @@ display:grid;place-items:center;min-height:100vh;margin:0}}main{{text-align:cent
 p{{color:#8b98a9}}a{{color:#6c8cff}}</style></head>
 <body><main><h1>{name} is not running</h1>
 <p>Start it on the computer it is installed on, then reload this page.</p>
+<p><a href="/">Back to the hub</a></p></main></body></html>
+"""
+
+# Deliberately distinct from the page above: this one means the app answered
+# and then failed, so telling the reader to start it would be wrong.
+_UPSTREAM_ERROR_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name} could not answer</title>
+<style>body{{background:#0e1116;color:#e6edf3;font:15px/1.6 "Segoe UI",Roboto,sans-serif;
+display:grid;place-items:center;min-height:100vh;margin:0}}main{{text-align:center;max-width:34rem;padding:1rem}}
+p{{color:#8b98a9}}a{{color:#6c8cff}}code{{color:#e6edf3;background:#161b22;padding:.15rem .4rem;
+border-radius:4px;font-size:.9em}}</style></head>
+<body><main><h1>{name} could not answer</h1>
+<p>It is running on port {port}, but the request failed part-way through.
+Its own log will say why.</p>
+<p><code>{detail}</code></p>
 <p><a href="/">Back to the hub</a></p></main></body></html>
 """
 

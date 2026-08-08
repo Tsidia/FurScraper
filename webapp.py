@@ -49,6 +49,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -85,6 +86,56 @@ def _resource_dir():
     """UI assets live beside this file, or in PyInstaller's extraction dir."""
     base = getattr(sys, "_MEIPASS", None)
     return Path(base) / "ui" if base else Path(__file__).resolve().parent / "ui"
+
+
+# Every file the UI can serve. An explicit list because these are also the only
+# names /static/ will resolve, which is a stricter guarantee than checking a
+# caller-supplied path for traversal tricks.
+ASSET_NAMES = ("index.html", "pair.html", "app.css", "app.js", "icon.svg")
+
+
+def _load_assets():
+    """Read the UI into memory once, at startup, instead of per request.
+
+    A packaged build unpacks its assets into %TEMP%, which Windows' own
+    cleanup (Storage Sense, Disk Cleanup) empties on a schedule without
+    checking whether anything is still using it: locked .dll/.pyd files
+    survive, plain data files like these do not. This server is meant to stay
+    up from log-in onwards, so given enough uptime that always happens, and a
+    per-request read then fails for the rest of the process' life. Reading
+    once costs ~50KB and makes serving independent of the directory
+    continuing to exist.
+
+    A file missing at startup is left out rather than raised: a broken asset
+    should cost that one response, not the whole interface.
+    """
+    assets = {}
+    directory = _resource_dir()
+    for name in ASSET_NAMES:
+        try:
+            assets[name] = (directory / name).read_bytes()
+        except OSError:
+            pass
+    return assets
+
+
+ASSETS = _load_assets()
+
+
+def _log_exception(context):
+    """Record a failure in the log the UI already displays.
+
+    A windowed build has no console, so a traceback written to stderr goes
+    nowhere at all; this is the only place the user can find one.
+    """
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(
+                f"{time.strftime('%Y-%m-%d %H:%M:%S')} ERROR webapp {context}\n"
+                f"{traceback.format_exc()}"
+            )
+    except OSError:
+        pass
 
 
 class RunState:
@@ -356,14 +407,47 @@ class Handler(BaseHTTPRequestHandler):
 
     def _is_host_machine(self):
         """True when the request comes from the machine FurScraper runs on,
-        whichever of its own addresses it arrived through: loopback, the LAN
-        address, or the friendly name (which resolves to the LAN address)."""
-        ip = self._client_ip()
-        return ip.startswith("127.") or ip == "::1" or ip in netutil.lan_ips()
+        whichever of its own addresses it arrived through: loopback, a LAN
+        address, or the friendly name.
+
+        That name resolves to this machine's link-local IPv6 addresses before
+        its IPv4 one, so the host's own browser commonly arrives from an
+        fe80:: address; own_ips() covers both families for exactly that
+        reason.
+        """
+        ip = netutil.strip_zone(self._client_ip())
+        return ip.startswith("127.") or ip == "::1" or ip in netutil.own_ips()
 
     # -- routing --
 
+    def _guarded(self, route):
+        """Answer every request, even the ones that go wrong.
+
+        BaseHTTPRequestHandler has no catch-all of its own: an exception
+        escaping a do_* method closes the socket with nothing written, and the
+        caller sees an empty reply rather than an error. Behind the Tsidia hub
+        that surfaces as a connection dropped mid-request, which the proxy can
+        only report as the app being down, so a bug in one route looks exactly
+        like a dead process. A 500 keeps the failure attributable.
+        """
+        try:
+            route()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client hung up; there is no one left to answer
+        except Exception:
+            _log_exception(f"{self.command} {self.path}")
+            try:
+                self.send_error(500, "Internal error")
+            except Exception:
+                pass  # response already begun, or the socket is gone
+
     def do_GET(self):
+        self._guarded(self._route_get)
+
+    def do_POST(self):
+        self._guarded(self._route_post)
+
+    def _route_get(self):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         path = parsed.path
@@ -408,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, "Not found")
 
-    def do_POST(self):
+    def _route_post(self):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         if not self._host_ok():
@@ -497,28 +581,39 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _page(self, name):
+        """A UI page as text, or None once it has already been reported as
+        missing. Only reachable if the asset was absent at startup."""
+        raw = ASSETS.get(name)
+        if raw is None:
+            self.send_error(500, f"UI asset {name} is missing")
+            return None
+        return raw.decode("utf-8")
+
     def _serve_index(self, set_cookie=None):
-        html = (_resource_dir() / "index.html").read_text(encoding="utf-8")
+        html = self._page("index.html")
+        if html is None:
+            return
         # Placeholder is distinct from the JS global's name (__TOKEN__): replace
         # is global, so a shared spelling would rewrite the identifier too.
         html = html.replace("__TOKEN_VALUE__", APP.token)
         self._serve_html(html.encode("utf-8"), set_cookie=set_cookie)
 
     def _serve_pair(self, error=None):
-        html = (_resource_dir() / "pair.html").read_text(encoding="utf-8")
+        html = self._page("pair.html")
+        if html is None:
+            return
         html = html.replace("__ERROR__", error or "")
         self._serve_html(html.encode("utf-8"))
 
     def _serve_static(self, name):
-        if "/" in name or "\\" in name or ".." in name:
-            self.send_error(404, "Not found")
-            return
-        path = _resource_dir() / name
-        if not path.is_file():
+        # A dict lookup against a fixed set of names: a traversal attempt
+        # cannot name anything that is in it, so it is simply a miss.
+        data = ASSETS.get(name)
+        if data is None:
             self.send_error(404, "Not found")
             return
         ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        data = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))

@@ -24,6 +24,8 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _ips_lock = threading.Lock()
 _ips_cache = {"at": 0.0, "ips": []}
+_own_lock = threading.Lock()
+_own_cache = {"at": 0.0, "ips": []}
 
 
 def lan_ips(max_age=60):
@@ -63,6 +65,48 @@ def lan_ips(max_age=60):
 def primary_ip():
     ips = lan_ips()
     return ips[0] if ips else None
+
+
+def strip_zone(ip):
+    """A link-local address without its scope id: fe80::1%6 -> fe80::1.
+
+    The same address arrives written both ways depending on whether it came
+    from a socket or from a name lookup, so comparisons normalise first.
+    """
+    return ip.partition("%")[0]
+
+
+def own_ips(max_age=60):
+    """Every address this machine answers on, both families.
+
+    Distinct from lan_ips(), which is deliberately IPv4-only because it feeds
+    the Host allowlist and the addresses shown in the UI. This answers a
+    different question: did this request come from this machine? That has to
+    include IPv6, because <name>.local resolves to link-local addresses ahead
+    of the IPv4 one, so the host's own browser now reaches the server from an
+    fe80:: address and would otherwise look like a stranger.
+
+    Matching is against this machine's actual addresses, never the fe80::
+    prefix: every device on the link has one of those.
+    """
+    with _own_lock:
+        if time.time() - _own_cache["at"] < max_age:
+            return list(_own_cache["ips"])
+    ips = ["127.0.0.1", "::1"]
+    for ip in lan_ips(max_age):
+        if ip not in ips:
+            ips.append(ip)
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+            ip = strip_zone(info[4][0])
+            if ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    with _own_lock:
+        _own_cache["at"] = time.time()
+        _own_cache["ips"] = list(ips)
+    return ips
 
 
 # ---------- Windows Firewall ----------
