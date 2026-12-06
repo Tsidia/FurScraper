@@ -135,5 +135,7 @@ def serve_file(handler, name):
                     break
                 handler.wfile.write(chunk)
                 remaining -= len(chunk)
-    except (BrokenPipeError, ConnectionResetError):
+    except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+        # The browser stopped reading: a lazy image scrolled out of view, a
+        # video dropping this request to seek with a Range one, a closed tab.
         pass

@@ -2,10 +2,12 @@ import os
 import subprocess
 import sys
 import logging
+import time
 import traceback
 from pathlib import Path
 
-from common import load_config, SEEN_DB_PATH, LOG_PATH
+import runlog
+from common import load_config, SEEN_DB_PATH, LOG_PATH, RUNS_PATH
 from modules.base import Context, SeenStore
 from modules.e621_mod import E621Module
 from modules.fa_artists import FAArtistsModule
@@ -15,12 +17,14 @@ from modules.fa_search import FASearchModule
 MODULES = [E621Module, FAArtistsModule, FAWatchlistModule, FASearchModule]
 
 
-def notify_failure(msg):
-    import dialogs
-
-    dialogs.error(
-        "FurScraper", f"Scraper run failed:\n\n{msg}\n\nSee log at:\n{LOG_PATH}"
-    )
+def record_run(logger, kind, started_at, **outcome):
+    """Leave the outcome where the dashboard shows it (see runlog.py). One
+    missing history entry is not worth failing a run over, so a write error
+    is only logged."""
+    try:
+        runlog.record(kind, started_at, **outcome)
+    except OSError as e:
+        logger.warning(f"could not record the run in {RUNS_PATH}: {e}")
 
 
 def run_all(cfg, logger, progress=None):
@@ -122,24 +126,23 @@ def main():
     )
     logger = logging.getLogger()
     logger.info("=== Run start ===")
+    started = time.time()
     try:
         cfg = load_config()
         _ensure_ui_running(cfg, logger)
         new, errs, mod_failures = run_all(cfg, logger)
-        logger.info(
-            f"Run done: {new} new, {errs} errors, {len(mod_failures)} module failures"
-        )
-        if errs or mod_failures:
-            parts = [f"Got {new} new file(s)."]
-            if errs:
-                parts.append(f"{errs} download/API error(s).")
-            if mod_failures:
-                parts.append("Module failures:\n - " + "\n - ".join(mod_failures))
-            notify_failure("\n".join(parts))
-            sys.exit(1)
     except Exception as e:
         logger.error(f"Fatal: {e}\n{traceback.format_exc()}")
-        notify_failure(str(e))
+        record_run(logger, "scheduled", started, fatal=str(e))
+        sys.exit(1)
+    logger.info(
+        f"Run done: {new} new, {errs} errors, {len(mod_failures)} module failures"
+    )
+    record_run(
+        logger, "scheduled", started, new=new, errors=errs, failures=mod_failures
+    )
+    # Non-zero so Task Scheduler's "Last Run Result" also tells the story.
+    if errs or mod_failures:
         sys.exit(1)
 
 

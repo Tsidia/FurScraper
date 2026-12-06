@@ -228,9 +228,16 @@ class FASite:
         """Recognise the failures FA signals with a non-200 plus a specific page."""
         if r.status_code not in (400, 403, 503):
             return
+        # Cloudflare marks its challenge responses with this header, which is
+        # steadier than the page markup: it renamed #challenge-error-title to
+        # #challenge-error-text and the selector check alone stopped matching.
+        if r.headers.get("cf-mitigated") == "challenge":
+            raise FACloudflareError(url)
         soup = BeautifulSoup(r.text, PARSER)
 
-        if r.status_code == 403 and soup.select_one("#challenge-error-title"):
+        if r.status_code == 403 and soup.select_one(
+            "#challenge-error-title, #challenge-error-text"
+        ):
             raise FACloudflareError(url)
 
         title = _text(soup.find("title"))

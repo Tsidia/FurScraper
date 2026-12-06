@@ -34,6 +34,7 @@ Gallery lives in your browser under a stable link you can bookmark. By default a
 - Files: `<output_dir>\<id>.<ext>` for e621, `<output_dir>\fa_<id>.<ext>` for FurAffinity.
 - Dedup DB: `%APPDATA%\FurScraper\seen.db` (SQLite; tables `seen(source, post_id)`, `search_state(source, query)`, and `file_hash(sha256, ...)` for content dedup).
 - Log: `%APPDATA%\FurScraper\scraper.log`.
+- Run history: `%APPDATA%\FurScraper\runs.json` (the last 50 runs, scheduled and manual). The dashboard reads it to show failures; background runs never open error dialogs.
 - Config: `%APPDATA%\FurScraper\config.json`.
 - Paired devices: `%APPDATA%\FurScraper\sessions.json` (tokens only, revocable in Settings).
 - Tsidia hub app manifests: `%APPDATA%\Tsidia\apps\`.

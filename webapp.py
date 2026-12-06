@@ -60,6 +60,7 @@ from urllib.request import urlopen
 import gallery
 import netutil
 import pairing
+import runlog
 import scheduler
 import tsidia_hub
 from common import APPDATA, LOG_PATH, UI_KEY_PATH, load_config, save_config
@@ -236,6 +237,7 @@ def _start_run(cfg):
         )
         logger = logging.getLogger()
         logger.info("=== Manual run start ===")
+        started = time.time()
         try:
             new, errs, failures = scraper.run_all(
                 cfg, logger, progress=lambda m: APP.run_state.set(message=m)
@@ -248,11 +250,15 @@ def _start_run(cfg):
                 finished_at=time.time(),
             )
             logger.info(f"Manual run done: {new} new, {errs} errors")
+            scraper.record_run(
+                logger, "manual", started, new=new, errors=errs, failures=failures
+            )
         except Exception as e:
             logger.exception("Manual run failed")
             APP.run_state.set(
                 running=False, message="Failed.", error=str(e), finished_at=time.time()
             )
+            scraper.record_run(logger, "manual", started, fatal=str(e))
 
     APP.run_state.set(running=True, message="Starting…", result=None, error=None)
     threading.Thread(target=worker, daemon=True).start()
@@ -432,8 +438,10 @@ class Handler(BaseHTTPRequestHandler):
         """
         try:
             route()
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # the client hung up; there is no one left to answer
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # The client hung up; there is no one left to answer. Windows
+            # mostly reports that as ConnectionAbortedError (WinError 10053).
+            pass
         except Exception:
             _log_exception(f"{self.command} {self.path}")
             try:
@@ -632,6 +640,9 @@ class Handler(BaseHTTPRequestHandler):
             {
                 "config": cfg,
                 "run": APP.run_state.snapshot(),
+                # Scheduled runs happen in another process; this is the only
+                # way the dashboard hears about them.
+                "runs": runlog.recent(12),
                 "scheduled": scheduled,
                 "schedule_detail": sched_detail,
                 "file_count": file_count,

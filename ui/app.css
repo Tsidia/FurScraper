@@ -179,6 +179,40 @@ main { max-width: 1180px; margin: 0 auto; padding: 22px 18px 96px; }
 .result-line.ok { border-left: 2px solid var(--good); }
 .result-line.bad { border-left: 2px solid var(--bad); white-space: pre-wrap; }
 
+/* ---------- run history ---------- */
+
+#run-alert { display: flex; flex-direction: column; gap: 6px; }
+#run-alert .alert-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.alert-lines { display: flex; flex-direction: column; gap: 6px; color: var(--text-dim); }
+.alert-lines > div { white-space: pre-line; overflow-wrap: anywhere; }
+
+.run-row {
+  display: grid;
+  grid-template-columns: 8px 8.5em 6em 1fr;
+  gap: 3px 12px;
+  align-items: baseline;
+  padding: 9px 16px;
+  font-size: 13px;
+}
+.run-row + .run-row { border-top: 1px solid var(--line-soft); }
+.run-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--good); align-self: center;
+}
+.run-row.warn .run-dot { background: var(--warn); }
+.run-row.bad .run-dot { background: var(--bad); }
+.run-when { font-variant-numeric: tabular-nums; }
+.run-kind { color: var(--text-faint); }
+.run-what { color: var(--text-dim); }
+.run-detail {
+  grid-column: 2 / -1;
+  color: var(--text-dim); font-size: 12.5px;
+  overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.runs-empty { padding: 14px 16px; color: var(--text-faint); font-size: 13px; }
+
 .log {
   margin: 0; padding: 14px 16px;
   background: var(--bg-inset);
@@ -266,6 +300,7 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
   background: var(--bg-inset);
 }
 .callout.warn { border-left-color: var(--warn); }
+.callout.bad { border-left-color: var(--bad); }
 .callout strong { color: var(--text); }
 
 .url-row { display: flex; gap: 8px; align-items: stretch; }
@@ -426,4 +461,7 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
   .brand span:last-child { display: none; }
   .tab { padding: 7px 9px; }
   main { padding: 16px 12px 96px; }
+  /* Summary drops under the time instead of squeezing into a sliver. */
+  .run-row { grid-template-columns: 8px auto 1fr; }
+  .run-what { grid-column: 2 / -1; }
 }

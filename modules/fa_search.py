@@ -1,5 +1,6 @@
 from .base import Module
 from .fa_common import (
+    FATAL_ERRORS,
     FIRST_RUN_MAX_PAGES,
     SOURCE,
     make_client,
@@ -34,6 +35,8 @@ class FASearchModule(Module):
             while not stop:
                 try:
                     items = client.search(query, page=page)  # date-desc, newest first
+                except FATAL_ERRORS:
+                    raise  # every other query would fail the same way
                 except Exception as e:
                     ctx.logger.error(
                         f"FA search failed for '{query}' page {page}: {e}"

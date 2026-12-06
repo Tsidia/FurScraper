@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import copy
 from pathlib import Path
@@ -15,6 +16,45 @@ LOG_PATH = APPDATA / "scraper.log"
 UI_KEY_PATH = APPDATA / "ui.key"
 # Paired-device session tokens, same reasoning: never part of config.json.
 SESSIONS_PATH = APPDATA / "sessions.json"
+# Outcome of recent runs, scheduled and manual, for the dashboard (runlog.py).
+RUNS_PATH = APPDATA / "runs.json"
+CA_BUNDLE_PATH = APPDATA / "cacert.pem"
+
+
+def pin_ca_bundle():
+    """Point requests at a copy of its CA bundle that Windows will not delete.
+
+    A packaged build unpacks certifi's cacert.pem into %TEMP% with everything
+    else, and requests checks that the file still exists on every HTTPS call.
+    Storage Sense and Disk Cleanup empty %TEMP% on a schedule, skipping only
+    files that are locked, which this one is not. The interface stays up from
+    log-in onwards, so given enough uptime the file goes and every scrape it
+    starts fails with "Could not find a suitable TLS CA certificate bundle".
+    (webapp._load_assets is the same problem for the UI files.) A copy under
+    APPDATA outlives that.
+
+    Does nothing from source, where certifi's file lives in site-packages, or
+    when the user has pointed requests at a bundle of their own.
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    if os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE"):
+        return
+    import certifi
+
+    tmp = CA_BUNDLE_PATH.with_name(f"cacert.{os.getpid()}.tmp")
+    try:
+        data = Path(certifi.where()).read_bytes()
+        if not CA_BUNDLE_PATH.exists() or CA_BUNDLE_PATH.read_bytes() != data:
+            # Written aside and swapped in, so a --run and a --serve starting
+            # together never read half a file.
+            tmp.write_bytes(data)
+            os.replace(tmp, CA_BUNDLE_PATH)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        if not CA_BUNDLE_PATH.exists():
+            return
+    os.environ["REQUESTS_CA_BUNDLE"] = str(CA_BUNDLE_PATH)
 
 DEFAULT_CONFIG = {
     "output_dir": str(Path.home() / "Pictures" / "FurScraper"),

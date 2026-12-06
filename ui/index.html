@@ -52,6 +52,16 @@
         </div>
       </div>
 
+      <!-- Scheduled runs have nobody watching them; when the latest one went
+           wrong, this is where it says so. Clears itself on the next good run. -->
+      <div class="callout bad" id="run-alert" hidden>
+        <div class="alert-head">
+          <strong id="run-alert-title"></strong>
+          <span class="muted" id="run-alert-when"></span>
+        </div>
+        <div class="alert-lines" id="run-alert-lines"></div>
+      </div>
+
       <div class="card run-card">
         <div class="run-head">
           <div>
@@ -62,6 +72,16 @@
         </div>
         <div class="progress" id="run-progress" hidden><div class="bar"></div></div>
         <div id="run-result"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Recent runs</h2>
+            <p class="muted">Scheduled and manual, newest first.</p>
+          </div>
+        </div>
+        <div class="runs" id="runs"></div>
       </div>
 
       <div class="card">

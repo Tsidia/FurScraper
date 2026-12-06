@@ -24,6 +24,7 @@ a = Analysis(
         'dialogs',
         'netutil',
         'pairing',
+        'runlog',
         'tsidia_hub',
         'modules.base',
         'modules.e621_mod',

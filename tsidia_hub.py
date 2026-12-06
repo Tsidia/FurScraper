@@ -447,7 +447,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                     shutil.copyfileobj(resp, self.wfile, 64 * 1024)
                 else:
                     self.wfile.write(buffered)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
             pass
         finally:
             conn.close()

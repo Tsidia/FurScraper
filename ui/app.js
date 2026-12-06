@@ -134,7 +134,10 @@ function renderDashboard() {
   $("stat-interval").textContent = formatInterval(cfg.interval_minutes);
 
   const r = state.run;
-  $("stat-last").textContent = r.finished_at ? relTime(r.finished_at) : "never";
+  const runs = state.runs || [];
+  const last = Math.max(r.finished_at || 0, runs.length ? runs[0].finished_at : 0);
+  $("stat-last").textContent = last ? relTime(last) : "never";
+  renderRuns(runs);
   $("run-status").textContent = r.running ? r.message : (r.error ? "Last run failed." : r.message);
   $("run-progress").hidden = !r.running;
   $("run-btn").disabled = r.running;
@@ -248,6 +251,89 @@ async function pairDevice() {
   } catch (_) {
     $("qr-box").hidden = true;
   }
+}
+
+/* ---------- run history ---------- */
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// bad: a source or the whole run failed. warn: it ran, but some downloads did not.
+function runStatus(run) {
+  if (run.fatal || (run.failures || []).length) return "bad";
+  return run.errors ? "warn" : "ok";
+}
+
+function runSummary(run) {
+  if (run.fatal) return "Did not finish.";
+  const parts = [`${run.new} new`];
+  if (run.errors) parts.push(plural(run.errors, "error"));
+  const failed = (run.failures || []).length;
+  if (failed) parts.push(`${plural(failed, "source")} failed`);
+  return parts.join(" · ");
+}
+
+function clockTime(ts) {
+  const d = new Date(ts * 1000);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+}
+
+let runsKey = null;  // rebuild only on change, so a text selection survives polls
+
+function renderRuns(runs) {
+  const latest = runs[0];
+  const alert = $("run-alert");
+  alert.hidden = !latest || runStatus(latest) !== "bad";
+  if (!alert.hidden) $("run-alert-when").textContent = relTime(latest.finished_at);
+
+  const key = JSON.stringify(runs);
+  if (key === runsKey) return;
+  runsKey = key;
+
+  if (!alert.hidden) {
+    $("run-alert-title").textContent =
+      `The last ${latest.kind === "manual" ? "manual" : "scheduled"} run had problems`;
+    const box = $("run-alert-lines");
+    box.innerHTML = "";
+    const problems = latest.fatal ? [latest.fatal] : latest.failures || [];
+    problems.forEach((p) => {
+      const line = document.createElement("div");
+      line.textContent = p;
+      box.appendChild(line);
+    });
+  }
+
+  const list = $("runs");
+  list.innerHTML = "";
+  if (!runs.length) {
+    const empty = document.createElement("div");
+    empty.className = "runs-empty";
+    empty.textContent = "No runs recorded yet. The next one will show up here.";
+    list.appendChild(empty);
+    return;
+  }
+  runs.forEach((run) => {
+    const row = document.createElement("div");
+    row.className = `run-row ${runStatus(run)}`;
+    row.title = new Date(run.finished_at * 1000).toLocaleString();
+    const cell = (cls, text) => {
+      const el = document.createElement("span");
+      el.className = cls;
+      el.textContent = text;
+      row.appendChild(el);
+      return el;
+    };
+    cell("run-dot", "");
+    cell("run-when", clockTime(run.finished_at));
+    cell("run-kind", run.kind === "manual" ? "Manual" : "Scheduled");
+    cell("run-what", runSummary(run));
+    // Just what went wrong; the advice that follows it is in the alert above.
+    (run.fatal ? [run.fatal] : run.failures || []).forEach((p) => {
+      cell("run-detail", p.split("\n\n")[0]).title = p;
+    });
+    list.appendChild(row);
+  });
 }
 
 function resultLine(kind, text) {

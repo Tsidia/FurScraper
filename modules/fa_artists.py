@@ -1,5 +1,6 @@
 from .base import Module
 from .fa_common import (
+    FATAL_ERRORS,
     FIRST_RUN_MAX_PAGES,
     SOURCE,
     make_client,
@@ -47,6 +48,8 @@ class FAArtistsModule(Module):
         while not stop:
             try:
                 items = client.submissions(artist, folder=folder, page=page)
+            except FATAL_ERRORS:
+                raise  # every other artist would fail the same way
             except Exception as e:
                 ctx.logger.error(
                     f"FA {folder} fetch failed for {artist} page {page}: {e}"
