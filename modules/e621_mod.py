@@ -50,7 +50,7 @@ class E621Module(Module):
                         timeout=30,
                     )
                     r.raise_for_status()
-                    posts = r.json().get("posts", [])
+                    posts = _posts_from(r.json())
                 except Exception as e:
                     ctx.logger.error(f"e621 API error on '{query}' page {page}: {e}")
                     raise
@@ -67,9 +67,7 @@ class E621Module(Module):
                         ctx.seen.mark_seen(SOURCE, pid)
                         ctx.seen.commit()
                         continue
-                    file_info = post.get("file") or {}
-                    url = file_info.get("url")
-                    ext = file_info.get("ext", "bin")
+                    url, ext = _file_url_ext(post)
                     if not url:
                         ctx.seen.mark_seen(SOURCE, pid)
                         ctx.seen.commit()
@@ -104,10 +102,54 @@ class E621Module(Module):
         return total_new, total_errs
 
 
+# e621 changed the posts.json format on 2026-11-18. The helpers below read both
+# the current format and the old one, so a rollback on their side does not
+# break the module again:
+#
+#                 old                        current
+#   response      {"posts": [...]}           [...]
+#   file URL      post.file.url              post.files.original.url
+#   extension     post.file.ext              post.files.meta.ext
+#   tags          {"general": [...], ...}    [...]
+
+
+def _posts_from(payload):
+    """The list of posts in a posts.json response.
+
+    Anything unrecognised raises rather than reading as an empty page: an empty
+    page ends the search and marks it initialized, so a misread would look like
+    a quiet success.
+    """
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict) and isinstance(payload.get("posts"), list):
+        return payload["posts"]
+    raise ValueError(
+        f"unrecognised posts.json response ({type(payload).__name__}): {str(payload)[:200]}"
+    )
+
+
+def _file_url_ext(post):
+    """(url, ext) of the original file. url is None when e621 withholds it."""
+    files = post.get("files")
+    if isinstance(files, dict):
+        url = (files.get("original") or {}).get("url")
+        ext = (files.get("meta") or {}).get("ext")
+    else:
+        file_info = post.get("file") or {}
+        url = file_info.get("url")
+        ext = file_info.get("ext")
+    return url, ext or "bin"
+
+
+def _post_tags(post):
+    tags = post.get("tags") or []
+    if isinstance(tags, dict):
+        return [t for cat in tags.values() for t in cat]
+    return tags
+
+
 def _has_blacklisted_tag(post, blacklist):
     if not blacklist:
         return False
-    tags = set()
-    for cat in post.get("tags", {}).values():
-        tags.update(cat)
-    return bool({t.lower() for t in tags} & blacklist)
+    return bool({t.lower() for t in _post_tags(post)} & blacklist)
