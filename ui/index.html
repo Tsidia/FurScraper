@@ -46,20 +46,24 @@
           <div class="stat-value" id="stat-interval">–</div>
           <div class="stat-label">run interval</div>
         </div>
-        <div class="stat">
+        <div class="stat stat-last">
           <div class="stat-value" id="stat-last">–</div>
           <div class="stat-label">last run</div>
+          <!-- Green when the newest run went cleanly, red when anything in it
+               failed. The details stay out of sight until the light is clicked. -->
+          <button class="run-light" id="run-light" type="button" hidden
+                  aria-haspopup="dialog" aria-expanded="false" aria-controls="run-details"></button>
+          <div class="run-details" id="run-details" role="dialog"
+               aria-labelledby="rd-title" hidden>
+            <div class="rd-head">
+              <strong id="rd-title">Last run</strong>
+              <span class="rd-verdict" id="rd-verdict"></span>
+              <button class="rd-close" id="rd-close" type="button" aria-label="Close">×</button>
+            </div>
+            <dl class="rd-facts" id="rd-facts"></dl>
+            <div class="rd-problems" id="rd-problems"></div>
+          </div>
         </div>
-      </div>
-
-      <!-- Scheduled runs have nobody watching them; when the latest one went
-           wrong, this is where it says so. Clears itself on the next good run. -->
-      <div class="callout bad" id="run-alert" hidden>
-        <div class="alert-head">
-          <strong id="run-alert-title"></strong>
-          <span class="muted" id="run-alert-when"></span>
-        </div>
-        <div class="alert-lines" id="run-alert-lines"></div>
       </div>
 
       <div class="card run-card">
@@ -71,17 +75,6 @@
           <button class="btn primary big" id="run-btn">Run now</button>
         </div>
         <div class="progress" id="run-progress" hidden><div class="bar"></div></div>
-        <div id="run-result"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2>Recent runs</h2>
-            <p class="muted">Scheduled and manual, newest first.</p>
-          </div>
-        </div>
-        <div class="runs" id="runs"></div>
       </div>
 
       <div class="card">

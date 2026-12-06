@@ -641,8 +641,8 @@ class Handler(BaseHTTPRequestHandler):
                 "config": cfg,
                 "run": APP.run_state.snapshot(),
                 # Scheduled runs happen in another process; this is the only
-                # way the dashboard hears about them.
-                "runs": runlog.recent(12),
+                # way the dashboard hears about them. Only the newest is shown.
+                "runs": runlog.recent(1),
                 "scheduled": scheduled,
                 "schedule_detail": sched_detail,
                 "file_count": file_count,

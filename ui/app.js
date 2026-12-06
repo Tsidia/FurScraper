@@ -134,25 +134,17 @@ function renderDashboard() {
   $("stat-interval").textContent = formatInterval(cfg.interval_minutes);
 
   const r = state.run;
-  const runs = state.runs || [];
-  const last = Math.max(r.finished_at || 0, runs.length ? runs[0].finished_at : 0);
-  $("stat-last").textContent = last ? relTime(last) : "never";
-  renderRuns(runs);
-  $("run-status").textContent = r.running ? r.message : (r.error ? "Last run failed." : r.message);
+  const last = lastRun();
+  $("stat-last").textContent = last ? relTime(last.finished_at) : "never";
+  renderRunLight(last);
+  // One plain line for a run started here; what went wrong is behind the light.
+  const mine = manualRun();
+  $("run-status").textContent = r.running
+    ? r.message
+    : mine ? (mine.fatal ? "Did not finish." : `Done: ${runSummary(mine)}.`) : r.message;
   $("run-progress").hidden = !r.running;
   $("run-btn").disabled = r.running;
   $("run-btn").textContent = r.running ? "Running…" : "Run now";
-
-  const out = $("run-result");
-  out.innerHTML = "";
-  if (r.error) {
-    out.appendChild(resultLine("bad", r.error));
-  } else if (r.result) {
-    const { new: n, errors, failures } = r.result;
-    out.appendChild(resultLine("ok",
-      `${n} new file${n === 1 ? "" : "s"}${errors ? `, ${errors} download error${errors === 1 ? "" : "s"}` : ""}.`));
-    (failures || []).forEach((f) => out.appendChild(resultLine("bad", f)));
-  }
 
   const pill = $("sched-pill");
   pill.textContent = state.scheduled ? state.schedule_detail : "Not scheduled";
@@ -253,94 +245,137 @@ async function pairDevice() {
   }
 }
 
-/* ---------- run history ---------- */
+/* ---------- last run ---------- */
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-// bad: a source or the whole run failed. warn: it ran, but some downloads did not.
-function runStatus(run) {
-  if (run.fatal || (run.failures || []).length) return "bad";
-  return run.errors ? "warn" : "ok";
+// The run last started from this page, as this process saw it, shaped like a
+// run-history entry. Null while one is going or before any has finished.
+function manualRun() {
+  const r = state.run;
+  if (r.running || !r.finished_at) return null;
+  const res = r.result || {};
+  return {
+    kind: "manual",
+    started_at: null,
+    finished_at: r.finished_at,
+    new: res.new || 0,
+    errors: res.errors || 0,
+    failures: res.failures || [],
+    fatal: r.error || null,
+  };
+}
+
+// The newest finished run. Scheduled and manual runs both go into the run
+// history, but a manual run whose history write failed is still known here.
+function lastRun() {
+  const logged = (state.runs || [])[0] || null;
+  const mine = manualRun();
+  if (mine && (!logged || mine.finished_at > logged.finished_at)) return mine;
+  return logged;
+}
+
+// Green means nothing at all went wrong: no source failed and no download did.
+function runClean(run) {
+  return !run.fatal && !(run.failures || []).length && !run.errors;
 }
 
 function runSummary(run) {
-  if (run.fatal) return "Did not finish.";
-  const parts = [`${run.new} new`];
-  if (run.errors) parts.push(plural(run.errors, "error"));
+  const parts = [plural(run.new, "new file")];
+  if (run.errors) parts.push(plural(run.errors, "download error"));
   const failed = (run.failures || []).length;
   if (failed) parts.push(`${plural(failed, "source")} failed`);
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
-function clockTime(ts) {
-  const d = new Date(ts * 1000);
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (d.toDateString() === new Date().toDateString()) return time;
-  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+function duration(secs) {
+  const s = Math.max(0, Math.round(secs));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-let runsKey = null;  // rebuild only on change, so a text selection survives polls
-
-function renderRuns(runs) {
-  const latest = runs[0];
-  const alert = $("run-alert");
-  alert.hidden = !latest || runStatus(latest) !== "bad";
-  if (!alert.hidden) $("run-alert-when").textContent = relTime(latest.finished_at);
-
-  const key = JSON.stringify(runs);
-  if (key === runsKey) return;
-  runsKey = key;
-
-  if (!alert.hidden) {
-    $("run-alert-title").textContent =
-      `The last ${latest.kind === "manual" ? "manual" : "scheduled"} run had problems`;
-    const box = $("run-alert-lines");
-    box.innerHTML = "";
-    const problems = latest.fatal ? [latest.fatal] : latest.failures || [];
-    problems.forEach((p) => {
-      const line = document.createElement("div");
-      line.textContent = p;
-      box.appendChild(line);
-    });
+function setRunDetails(open) {
+  const panel = $("run-details");
+  panel.hidden = !open;
+  $("run-light").setAttribute("aria-expanded", String(open));
+  if (open) {
+    // The stat boxes wrap, so on a narrow window the last-run box can sit at
+    // the left edge: hang the details from whichever side has room for them.
+    const box = panel.parentElement.getBoundingClientRect();
+    panel.classList.toggle("from-left", box.right < panel.offsetWidth + 12);
   }
+}
 
-  const list = $("runs");
-  list.innerHTML = "";
-  if (!runs.length) {
-    const empty = document.createElement("div");
-    empty.className = "runs-empty";
-    empty.textContent = "No runs recorded yet. The next one will show up here.";
-    list.appendChild(empty);
+let detailsKey = null;  // rebuild only on change, so a text selection survives polls
+
+function renderRunLight(run) {
+  const light = $("run-light");
+  light.hidden = !run;
+  if (!run) {
+    setRunDetails(false);
     return;
   }
-  runs.forEach((run) => {
-    const row = document.createElement("div");
-    row.className = `run-row ${runStatus(run)}`;
-    row.title = new Date(run.finished_at * 1000).toLocaleString();
-    const cell = (cls, text) => {
-      const el = document.createElement("span");
-      el.className = cls;
-      el.textContent = text;
-      row.appendChild(el);
-      return el;
-    };
-    cell("run-dot", "");
-    cell("run-when", clockTime(run.finished_at));
-    cell("run-kind", run.kind === "manual" ? "Manual" : "Scheduled");
-    cell("run-what", runSummary(run));
-    // Just what went wrong; the advice that follows it is in the alert above.
-    (run.fatal ? [run.fatal] : run.failures || []).forEach((p) => {
-      cell("run-detail", p.split("\n\n")[0]).title = p;
-    });
-    list.appendChild(row);
-  });
-}
+  const clean = runClean(run);
+  const label = clean ? "Last run went fine" : "Last run had problems";
+  light.classList.toggle("bad", !clean);
+  light.title = `${label}. Click for details.`;
+  light.setAttribute("aria-label", `${label}. Show details`);
 
-function resultLine(kind, text) {
-  const el = document.createElement("div");
-  el.className = `result-line ${kind}`;
-  el.textContent = text;
-  return el;
+  const key = JSON.stringify(run);
+  if (key === detailsKey) return;
+  detailsKey = key;
+
+  const verdict = $("rd-verdict");
+  verdict.textContent = clean ? "All good" : "Had problems";
+  verdict.classList.toggle("bad", !clean);
+
+  const facts = $("rd-facts");
+  facts.innerHTML = "";
+  const fact = (term, value) => {
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    facts.append(dt, dd);
+  };
+  fact("Finished", new Date(run.finished_at * 1000).toLocaleString([], {
+    weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+  }));
+  fact("Started by", run.kind === "manual" ? "Run now" : "Schedule");
+  if (run.started_at) fact("Took", duration(run.finished_at - run.started_at));
+  if (run.fatal) {
+    fact("Result", "Did not finish");
+  } else {
+    fact("New files", run.new.toLocaleString());
+    fact("Download errors", String(run.errors));
+    fact("Sources failed", String((run.failures || []).length));
+  }
+
+  const box = $("rd-problems");
+  box.innerHTML = "";
+  const problem = (title, text) => {
+    const el = document.createElement("div");
+    el.className = "rd-problem";
+    const head = document.createElement("strong");
+    head.textContent = title;
+    const body = document.createElement("p");
+    body.textContent = text;
+    el.append(head, body);
+    box.appendChild(el);
+  };
+  if (run.fatal) problem("The run stopped early", run.fatal);
+  (run.failures || []).forEach((f) => {
+    const i = f.indexOf(": ");  // recorded as "<source>: <what happened>"
+    if (i > 0) problem(f.slice(0, i), f.slice(i + 2));
+    else problem("A source failed", f);
+  });
+  if (run.errors) {
+    problem(`${plural(run.errors, "download")} failed`,
+      "The sources answered, but these files did not come through. " +
+      "Each one is in the activity log.");
+  }
 }
 
 function formatInterval(mins) {
@@ -512,6 +547,7 @@ function showView(name) {
     t.classList.toggle("active", t.dataset.view === name));
   document.querySelectorAll(".view").forEach((v) =>
     v.classList.toggle("active", v.id === `view-${name}`));
+  setRunDetails(false);
   if (name === "gallery") loadGallery(gal.page);
 }
 
@@ -561,6 +597,18 @@ function wire() {
   $("revert-btn").onclick = () => { fillForm(config); clearDirty(); };
   $("run-btn").onclick = runNow;
 
+  $("run-light").onclick = () => setRunDetails($("run-details").hidden);
+  $("rd-close").onclick = () => { setRunDetails(false); $("run-light").focus(); };
+  // A click anywhere else puts the details away. The path is taken at dispatch,
+  // so a click on something a poll has since rebuilt still counts as inside.
+  document.addEventListener("click", (e) => {
+    if ($("run-details").hidden) return;
+    const path = e.composedPath();
+    if (!path.includes($("run-details")) && !path.includes($("run-light"))) {
+      setRunDetails(false);
+    }
+  });
+
   $("gal-filter").addEventListener("click", (e) => {
     if (!e.target.dataset.source) return;
     document.querySelectorAll(".seg").forEach((s) => s.classList.remove("active"));
@@ -592,6 +640,11 @@ function wire() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("run-details").hidden) {
+      setRunDetails(false);
+      $("run-light").focus();
+      return;
+    }
     if ($("lightbox").hidden) return;
     if (e.key === "Escape") closeLightbox();
     if (e.key === "ArrowLeft") stepLightbox(-1);
